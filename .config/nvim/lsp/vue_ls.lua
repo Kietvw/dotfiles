@@ -30,6 +30,62 @@ local config = {
 			forward(0)
 		end
 	end,
+
+	-- Ask vue_ls for the closing tag after typing `>` or `/` (what VS Code does via volar/client/autoInsert)
+	on_attach = function(client, bufnr)
+		local group = vim.api.nvim_create_augroup("my.vue_autoinsert." .. bufnr, { clear = true })
+		local typed
+
+		vim.api.nvim_create_autocmd("InsertCharPre", {
+			group = group,
+			buffer = bufnr,
+			callback = function()
+				typed = vim.v.char
+			end,
+		})
+
+		vim.api.nvim_create_autocmd("TextChangedI", {
+			group = group,
+			buffer = bufnr,
+			callback = function()
+				local char = typed
+				typed = nil
+				if char ~= ">" and char ~= "/" then
+					return
+				end
+
+				local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+				local line = vim.api.nvim_get_current_line()
+				if line:sub(col, col) ~= char then
+					return
+				end
+
+				-- The server expects UTF-16 offsets into the whole document
+				local prefix = line:sub(1, col)
+				local lines = vim.api.nvim_buf_get_lines(bufnr, 0, row - 1, false)
+				table.insert(lines, prefix)
+				local offset = vim.str_utfindex(table.concat(lines, "\n"), "utf-16")
+
+				local tick = vim.b[bufnr].changedtick
+				client:request("volar/client/autoInsert", {
+					textDocument = { uri = vim.uri_from_bufnr(bufnr) },
+					selection = { line = row - 1, character = vim.str_utfindex(prefix, "utf-16") },
+					change = { rangeOffset = offset - 1, rangeLength = 0, text = char },
+				}, function(err, result)
+					if err or type(result) ~= "string" then
+						return
+					end
+					if vim.b[bufnr].changedtick ~= tick or vim.api.nvim_get_current_buf() ~= bufnr then
+						return
+					end
+					if not vim.api.nvim_get_mode().mode:match("^i") then
+						return
+					end
+					vim.snippet.expand(result)
+				end, bufnr)
+			end,
+		})
+	end,
 }
 
 -- nvim-lspconfig's lsp/vue_ls.lua comes later in runtimepath and would override
